@@ -132,6 +132,10 @@ pub(crate) fn colour(rule: Colour, paint: u32, light: f32, tint: [f32; 3]) -> u3
         let paint = (paint >> (i * 8) & 0xFF) as f32;
         (match rule {
             Colour::Painted => paint * (light * tint[i]),
+            Colour::Steps => {
+                let tint = (tint[i] * 255.0).round() as u32;
+                (paint as u32 * tint / 255) as f32 * light
+            }
             Colour::Unit => paint / 255.0 * light * tint[i] * 255.0,
             Colour::Whole | Colour::Apart => paint * light * tint[i],
         }) as i32 as u32
@@ -146,7 +150,7 @@ pub(crate) fn colour(rule: Colour, paint: u32, light: f32, tint: [f32; 3]) -> u3
     let (red, green, blue) = match rule {
         Colour::Whole => (red | green >> 8, green | blue >> 8, blue),
         Colour::Painted => (red, green | red >> 8, blue | green >> 8),
-        Colour::Unit | Colour::Apart => (red, green, blue),
+        Colour::Unit | Colour::Steps | Colour::Apart => (red, green, blue),
     };
     alpha | (blue & 0xFF) << 16 | (green & 0xFF) << 8 | red & 0xFF
 }
@@ -415,7 +419,7 @@ impl<'a> Builder<'a> {
         let chosen = std::mem::take(&mut self.chosen);
         let parts_first = catalog.rules.parts_first;
         let ambient = state.emission == 0
-            && if parts_first {
+            && if catalog.rules.first_part_decides {
                 chosen
                     .first()
                     .is_some_and(|&s| catalog.shapes[s as usize].ambient)
@@ -542,7 +546,14 @@ impl<'a> Builder<'a> {
                     )
                 } else {
                     let w = &catalog.weights[face.weights as usize];
-                    let s = corners.around_shade.map(|i| catalog.corner[i as usize]);
+                    let side = if catalog.rules.colour == Colour::Steps {
+                        face.shade
+                    } else {
+                        1.0
+                    };
+                    let s = corners
+                        .around_shade
+                        .map(|i| catalog.corner[i as usize] * side);
                     (
                         std::array::from_fn(|i| {
                             s[0] * w[i][0] + s[1] * w[i][1] + s[2] * w[i][2] + s[3] * w[i][3]
@@ -626,9 +637,12 @@ impl<'a> Builder<'a> {
             );
         }
         let tint = tint.map_or([1.0; 3], parts_of);
-        let color = std::array::from_fn(|i| {
-            colour(rules.colour, face.words[i][3], shade[i] * face.shade, tint)
-        });
+        // Here the shade of the side is already part of every corner.
+        let early =
+            rules.colour == Colour::Steps && block.ambient != 0 && face.flags & PARTIAL != 0;
+        let side = if early { 1.0 } else { face.shade };
+        let color =
+            std::array::from_fn(|i| colour(rules.colour, face.words[i][3], shade[i] * side, tint));
         write(mesh, layer, rules.layout, block, face, color, light);
     }
 }

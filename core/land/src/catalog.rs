@@ -1,6 +1,6 @@
 //! What the blocks of one installation look like, ready for use.
 
-use crate::{DOWN, EAST, Glow, Layout, NORTH, Rules, SOUTH, UP, WEST};
+use crate::{Blend, DOWN, Directions, EAST, Glow, Layout, NORTH, Rules, SOUTH, UP, WEST};
 
 /// One face as the game keeps it.
 #[derive(Clone, Debug)]
@@ -164,6 +164,8 @@ pub(crate) const CLEAR: u32 = 0b100;
 pub(crate) const SOLID: u32 = 0b1000;
 /// Its light is that of its neighbours.
 pub(crate) const BORROWS: u32 = 0x100;
+/// It counts as full light in soft light.
+pub(crate) const GLOWS: u32 = 0x200;
 /// From this bit on it tells its tasks.
 pub(crate) const TASK: u32 = 24;
 
@@ -328,7 +330,8 @@ impl Catalog {
                 });
             assert!(level < 4, "more than four shades of blocks");
             let own = rules.glow != Glow::Asker;
-            let light = if state.emissive {
+            let glows = rules.blend == Blend::Least && state.emissive;
+            let light = if state.emissive && !glows {
                 0xF0_00F0
             } else if own {
                 u32::from(state.emission) << 4
@@ -340,7 +343,8 @@ impl Catalog {
                     | level as u32
                     | (u32::from(state.clear) * CLEAR)
                     | (u32::from(state.solid) * SOLID)
-                    | (u32::from(state.borrows) * BORROWS),
+                    | (u32::from(state.borrows) * BORROWS)
+                    | (u32::from(glows) * GLOWS),
             );
             let look = look(&state.model, &mut nodes);
             looks.push(look);
@@ -518,20 +522,70 @@ fn sides(look: Look, nodes: &[Node], shapes: &[Shape]) -> u8 {
     }
 }
 
-/// A direction goes through numbers between minus one and one, which can take a step off it.
-fn direction(own: u32) -> u32 {
-    (0..3)
-        .map(|axis| {
-            let part = f32::from((own >> (axis * 8)) as u8 as i8) / 127.0;
-            ((part.clamp(-1.0, 1.0) * 127.0) as i32 as u32 & 0xFF) << (axis * 8)
-        })
-        .sum()
+const DIRECTIONS: [u32; 6] = [0x8100, 0x7F00, 0x81_0000, 0x7F_0000, 0x81, 0x7F];
+
+fn packed(direction: [f32; 3]) -> u32 {
+    let part = |axis: usize| (direction[axis].clamp(-1.0, 1.0) * 127.0) as i32 as u32 & 0xFF;
+    part(0) | part(1) << 8 | part(2) << 16
+}
+
+/// The side that a face looks at and its direction, both from where its corners lie.
+fn by_corners(quad: &Quad, stride: usize) -> (usize, u32) {
+    let corner = |i: usize, axis: usize| f32::from_bits(quad.words[i * stride + axis]);
+    let across = [1, 1, 2, 2, 0, 0][quad.side as usize];
+    if (1..4).all(|i| (corner(i, across) - corner(0, across)).abs() < 1.0E-5) {
+        return (quad.side as usize, DIRECTIONS[quad.side as usize]);
+    }
+    let [a, b] = [[0, 2], [1, 3]].map(|[from, to]| {
+        std::array::from_fn::<f32, 3, _>(|axis| corner(to, axis) - corner(from, axis))
+    });
+    let mut normal = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let [x, y, z] = normal;
+    let length = f64::from(x * x + y * y + z * z).sqrt() as f32;
+    if length != 0.0 {
+        normal = normal.map(|part| part / length);
+    }
+    let [x, y, z] = normal.map(f32::abs);
+    let longest = if z > x.max(y) {
+        2
+    } else if x > y {
+        0
+    } else {
+        1
+    };
+    let side =
+        [[WEST, EAST], [DOWN, UP], [NORTH, SOUTH]][longest][usize::from(normal[longest] > 0.0)];
+    (side, packed(normal))
+}
+
+/// How much of each of the four lights a corner has that lies at this place of a side.
+fn by_place(side: usize, [x, y, z]: [f32; 3]) -> [f32; 4] {
+    let (u, v) = match side {
+        DOWN | UP => (x, z),
+        NORTH | SOUTH => (y, x),
+        _ => (y, z),
+    };
+    let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let (nu, nv) = (1.0 - u, 1.0 - v);
+    match side {
+        DOWN | EAST => [nu * v, nu * nv, u * nv, u * v],
+        UP | WEST => [u * v, u * nv, nu * nv, nu * v],
+        NORTH => [u * nv, u * v, nu * v, nu * nv],
+        _ => [u * nv, nu * nv, nu * v, u * v],
+    }
 }
 
 fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4]; 4]>) -> Face {
     let stride = quad.words.len() / 4;
     let mut words = [[0u32; 8]; 4];
-    let side = quad.side as usize;
+    let (side, direction) = match rules.directions {
+        Directions::Corners => by_corners(quad, stride),
+        _ => (quad.side as usize, DIRECTIONS[quad.side as usize]),
+    };
     for (corner, from) in words.iter_mut().zip(quad.words.chunks_exact(stride)) {
         corner[..3].copy_from_slice(&from[..3]);
         match rules.layout {
@@ -542,8 +596,12 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
             }
         }
         corner[7] = match from.get(7) {
-            Some(&own) if rules.own_directions && own & 0xFF_FFFF != 0 => direction(own),
-            _ => [0x8100, 0x7F00, 0x81_0000, 0x7F_0000, 0x81, 0x7F][side],
+            Some(&own) if rules.directions == Directions::Model && own & 0xFF_FFFF != 0 => {
+                packed(std::array::from_fn(|axis| {
+                    f32::from((own >> (axis * 8)) as u8 as i8) / 127.0
+                }))
+            }
+            _ => direction,
         };
     }
     let (mut low, mut high) = ([32f32; 3], [-32f32; 3]);
@@ -556,8 +614,25 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
     const NEAR: f32 = 1.0E-4;
     const FAR: f32 = 0.9999;
     let across = [1, 1, 2, 2, 0, 0][side];
-    let partial = !(rules.even_tops && side < 2)
-        && (0..3).any(|axis| axis != across && (low[axis] >= NEAR || high[axis] <= FAR));
+    let edge = |part: f32| part <= NEAR || part >= FAR;
+    let partial = if rules.light_by_corner {
+        let mut corners = [false; 4];
+        for corner in &words {
+            let mut place = 0;
+            for axis in (0..3).filter(|&axis| axis != across) {
+                let part = f32::from_bits(corner[axis]);
+                place = place << 1 | usize::from(part >= FAR);
+            }
+            corners[place] = true;
+        }
+        !(corners.iter().all(|&seen| seen)
+            && words
+                .iter()
+                .all(|c| (0..3).all(|axis| axis == across || edge(f32::from_bits(c[axis])))))
+    } else {
+        !(rules.even_tops && side < 2)
+            && (0..3).any(|axis| axis != across && (low[axis] >= NEAR || high[axis] <= FAR))
+    };
     let wall = if side.is_multiple_of(2) {
         low[across] < NEAR
     } else {
@@ -580,21 +655,35 @@ fn face(rules: Rules, quad: &Quad, shades: &[f32; 7], weights: &mut Vec<[[f32; 4
     if partial {
         let m = [low[1], high[1], low[2], high[2], low[0], high[0]];
         let measure = |i: usize| if i < 6 { m[i] } else { 1.0 - m[i - 6] };
-        let mut by_corner = [[0f32; 4]; 4];
-        for (result, pairs) in WEIGHTS[side].iter().enumerate() {
+        let mut by_corner = words.map(|corner| {
+            by_place(
+                side,
+                std::array::from_fn(|axis| f32::from_bits(corner[axis])),
+            )
+        });
+        for (result, pairs) in WEIGHTS[side]
+            .iter()
+            .enumerate()
+            .take(if rules.light_by_corner { 0 } else { 4 })
+        {
             by_corner[PLACE[side][result]] =
                 std::array::from_fn(|i| measure(pairs[i * 2]) * measure(pairs[i * 2 + 1]));
         }
         number = weights.len() as u32;
         weights.push(by_corner);
     }
+    let shade = if quad.shade == quad.side {
+        side as u8
+    } else {
+        quad.shade
+    };
     Face {
         words,
-        shade: shades[quad.shade as usize],
+        shade: shades[shade as usize],
         tint: quad.tint.unwrap_or(NO_TINT),
         weights: number,
         // The shade is also an index into the table of greys.
-        side: quad.side | quad.shade << 4,
+        side: side as u8 | shade << 4,
         flags,
         layer: quad.layer.unwrap_or(NO_LAYER),
         emission: quad.emission,

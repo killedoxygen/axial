@@ -1,7 +1,8 @@
 //! Water, lava and whatever else flows.
 
 use crate::build::{parts_of, row};
-use crate::catalog::{Catalog, FluidState, Sprite};
+use crate::catalog::{Catalog, FluidState, GLOWS, Sprite};
+use crate::light::LIGHT;
 use crate::{
     Builder, Corners, DOWN, EAST, Layout, Mesh, NORTH, SOUTH, Section, UP, WEST, cell, step,
 };
@@ -144,6 +145,9 @@ impl Builder<'_> {
     /// The light of a fluid is that of its block or of the one above.
     fn fluid_light(&self, at: usize) -> u32 {
         let (a, b) = (self.tells[at], self.tells[step(at, UP)]);
+        if (a | b) & GLOWS != 0 {
+            return LIGHT;
+        }
         (a & 0xF0).max(b & 0xF0) | (a & 0xF0_0000).max(b & 0xF0_0000)
     }
 

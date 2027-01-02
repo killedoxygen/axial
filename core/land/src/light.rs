@@ -1,6 +1,6 @@
 //! The light on a face.
 
-use crate::catalog::{CLEAR, PLACE, SHADE, SOLID};
+use crate::catalog::{CLEAR, GLOWS, PLACE, SHADE, SOLID};
 use crate::{Blend, Rules, STEP};
 
 pub(crate) const LIGHT: u32 = 0xF0_00F0;
@@ -34,8 +34,33 @@ pub(crate) struct Corners {
     pub around_light: [u32; 4],
 }
 
+/// The middle of four lights when a dark one counts like the darkest of the others.
+#[inline(always)]
+fn least(tells: [u32; 4]) -> u32 {
+    let mut lights = tells.map(|tell| tell & LIGHT);
+    if lights.contains(&0) {
+        let darkest = lights
+            .iter()
+            .copied()
+            .filter(|&l| l != 0)
+            .min()
+            .unwrap_or(0);
+        lights = lights.map(|l| l.max(darkest));
+    }
+    for (light, tell) in lights.iter_mut().zip(tells) {
+        if tell & GLOWS != 0 {
+            *light = LIGHT;
+        }
+    }
+    lights.iter().sum::<u32>() >> 2 & 0xFF_00FF
+}
+
 #[inline(always)]
 fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
+    if rule == Blend::Least {
+        return least([a, b, c, middle]);
+    }
+    let [a, b, c, middle] = [a, b, c, middle].map(|tell| tell & LIGHT);
     let fill = |n: u32| match rule {
         Blend::Dark => {
             if n == 0 {
@@ -53,6 +78,7 @@ fn blend(rule: Blend, a: u32, b: u32, c: u32, middle: u32) -> u32 {
                 n
             }
         }
+        Blend::Least => unreachable!(),
     };
     if rule == Blend::Sky && middle & 0xF0_0000 <= 0x20_0000 && middle & 0xF0 <= 0x20 {
         return (a + b + c + middle) >> 2 & 0xFF_00FF;
@@ -115,9 +141,7 @@ pub(crate) fn corners(
     let shade = |a: u32, b: u32, c: u32| {
         (a & SHADE | (b & SHADE) << 2 | (c & SHADE) << 4 | (under & SHADE) << 6) as u8
     };
-    let light = |a: u32, b: u32, c: u32| {
-        blend(rules.blend, a & LIGHT, b & LIGHT, c & LIGHT, middle & LIGHT)
-    };
+    let light = |a: u32, b: u32, c: u32| blend(rules.blend, a, b, c, middle);
     let around_shade = [
         shade(n[3], n[0], c03),
         shade(n[2], n[0], c02),

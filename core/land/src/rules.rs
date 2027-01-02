@@ -33,6 +33,8 @@ pub enum Colour {
     Unit,
     /// The colour stays a whole number until the end.
     Whole,
+    /// Tint and light are taken one after the other, and each time a whole number is left.
+    Steps,
     /// Light and tint stay apart.
     Apart,
 }
@@ -44,6 +46,19 @@ pub enum Blend {
     Dark,
     /// The same, and a corner without sky takes the sky of the middle. A middle with hardly any light changes nothing.
     Sky,
+    /// A dark corner counts like the darkest of the others. What glows by itself counts as full light.
+    Least,
+}
+
+/// Where the direction of a face comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Directions {
+    /// The side that its model names.
+    Side,
+    /// What its model keeps for every corner.
+    Model,
+    /// Its corners, which also say from which side it is lit.
+    Corners,
 }
 
 /// Whose own light counts when a block asks how bright a place is.
@@ -103,12 +118,15 @@ pub struct Rules {
     pub blend: Blend,
     /// All sides of one part come before the next part.
     pub parts_first: bool,
+    /// Whether a block has soft light is up to its first part, not to its whole model.
+    pub first_part_decides: bool,
     /// Both corners behind a closed edge take the light of the first neighbour.
     pub first_corner: bool,
     /// An edge is closed by the block beside the face, not by the one in front of that.
     pub edge_beside: bool,
-    /// Faces keep the directions that their models give them.
-    pub own_directions: bool,
+    pub directions: Directions,
+    /// Every corner of a face that fills only a part of its side has the light of its own place.
+    pub light_by_corner: bool,
     /// A top or bottom that fills only a part of its block has the light of the whole side.
     pub even_tops: bool,
     /// Plants in soft light stand differently at every height, not only in every column.
@@ -126,9 +144,11 @@ impl Rules {
             colour,
             blend: Blend::Dark,
             parts_first: false,
+            first_part_decides: false,
             first_corner: true,
             edge_beside: false,
-            own_directions: false,
+            directions: Directions::Side,
+            light_by_corner: false,
             even_tops: false,
             height_offset: false,
             glow: Glow::Both,
